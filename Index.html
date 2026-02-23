@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Maze Bank - Roleplay Edition</title>
+    <title>Maze Bank - Roleplay Edition (Fixed)</title>
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- React & ReactDOM -->
@@ -105,7 +105,7 @@
                 const storedSession = JSON.parse(localStorage.getItem(LS_CURRENT_USER) || 'null');
                 const storedJobs = JSON.parse(localStorage.getItem(LS_JOBS) || '[]');
                 const storedInv = JSON.parse(localStorage.getItem(LS_INVESTMENTS) || '[]');
-                const lastUpdate = parseInt(localStorage.getItem(LS_MARKET_TIME) || Date.now());
+                const lastUpdate = Number(localStorage.getItem(LS_MARKET_TIME)) || Date.now();
                 
                 let currentInv = storedInv.length > 0 ? storedInv : [
                     { id: 'inv_gold', name: 'Gold', price: 1550, trend: 0 },
@@ -128,6 +128,7 @@
                         });
                     }
                     localStorage.setItem(LS_MARKET_TIME, (lastUpdate + (passedIntervals * MARKET_UPDATE_INTERVAL)).toString());
+                    localStorage.setItem(LS_INVESTMENTS, JSON.stringify(currentInv));
                 }
                 
                 setAllUsers(storedUsers);
@@ -141,6 +142,41 @@
                 setLoading(false);
             }, []);
 
+            // --- Sync zwischen Tabs/Fenstern (storage-event) ---
+            useEffect(() => {
+                const onStorage = (e) => {
+                    if (!e.key) return;
+                    try {
+                        if (e.key === LS_USERS) setAllUsers(JSON.parse(e.newValue || '[]'));
+                        if (e.key === LS_JOBS) setJobs(JSON.parse(e.newValue || '[]'));
+                        if (e.key === LS_INVESTMENTS) setInvestments(JSON.parse(e.newValue || '[]'));
+                        if (e.key === LS_MARKET_TIME) {
+                            // Recompute missing intervals based on the updated market time
+                            const invStr = localStorage.getItem(LS_INVESTMENTS) || '[]';
+                            let invs = JSON.parse(invStr);
+                            const last = Number(e.newValue) || Date.now();
+                            const now = Date.now();
+                            const passed = Math.floor((now - last) / MARKET_UPDATE_INTERVAL);
+                            if (passed > 0) {
+                                for (let i = 1; i <= passed; i++) {
+                                    const iterationSeed = Math.floor(last / MARKET_UPDATE_INTERVAL) + i;
+                                    invs = invs.map((inv, idx) => {
+                                        const seed = iterationSeed + idx;
+                                        const change = (getPseudoRandomTrend(seed) - 0.5) * 0.025;
+                                        const newPrice = Math.max(0.01, inv.price * (1 + change));
+                                        return { ...inv, price: newPrice, trend: newPrice - inv.price };
+                                    });
+                                }
+                                setInvestments(invs);
+                                localStorage.setItem(LS_INVESTMENTS, JSON.stringify(invs));
+                            }
+                        }
+                    } catch (err) { console.warn('Storage sync parse error', err); }
+                };
+                window.addEventListener('storage', onStorage);
+                return () => window.removeEventListener('storage', onStorage);
+            }, []);
+
             // --- Gehalts-Check (24h Zyklus) ---
             useEffect(() => {
                 if (!loading && currentUser && jobs.length > 0) {
@@ -152,20 +188,24 @@
                         const job = jobs.find(j => j.id === user.jobId);
 
                         if (job && (now - lastSalary >= SALARY_INTERVAL)) {
-                            setAllUsers(prev => prev.map(u => u.username === currentUser.username ? {
-                                ...u,
-                                balance: u.balance + job.salary,
-                                lastSalaryDate: new Date().toISOString(),
-                                transactions: [
-                                    ...u.transactions,
-                                    { type: 'salary', amount: job.salary, date: new Date().toISOString() }
-                                ]
-                            } : u));
+                            setAllUsers(prev => {
+                                const updated = prev.map(u => u.username === currentUser.username ? {
+                                    ...u,
+                                    balance: u.balance + job.salary,
+                                    lastSalaryDate: new Date().toISOString(),
+                                    transactions: [
+                                        ...u.transactions,
+                                        { type: 'salary', amount: job.salary, date: new Date().toISOString() }
+                                    ]
+                                } : u);
+                                localStorage.setItem(LS_USERS, JSON.stringify(updated));
+                                return updated;
+                            });
                             notify(`Gehalt erhalten: ${formatMoney(job.salary)}`, 'success');
                         }
                     }
                 }
-            }, [loading, currentUser, jobs, notify]);
+            }, [loading, currentUser, jobs, notify, allUsers]);
 
             // --- Speicherung ---
             useEffect(() => { if (!loading) localStorage.setItem(LS_USERS, JSON.stringify(allUsers)); }, [allUsers, loading]);
@@ -178,12 +218,16 @@
                     const now = Date.now();
                     const currentSeedBase = Math.floor(now / MARKET_UPDATE_INTERVAL);
                     
-                    setInvestments(prev => prev.map((inv, idx) => {
-                        const seed = currentSeedBase + idx;
-                        const change = (getPseudoRandomTrend(seed) - 0.5) * 0.025;
-                        const newPrice = Math.max(0.01, inv.price * (1 + change));
-                        return { ...inv, price: newPrice, trend: newPrice - inv.price };
-                    }));
+                    setInvestments(prev => {
+                        const updated = prev.map((inv, idx) => {
+                            const seed = currentSeedBase + idx;
+                            const change = (getPseudoRandomTrend(seed) - 0.5) * 0.025;
+                            const newPrice = Math.max(0.01, inv.price * (1 + change));
+                            return { ...inv, price: newPrice, trend: newPrice - inv.price };
+                        });
+                        localStorage.setItem(LS_INVESTMENTS, JSON.stringify(updated));
+                        return updated;
+                    });
                     
                     localStorage.setItem(LS_MARKET_TIME, now.toString());
                 }, MARKET_UPDATE_INTERVAL);
@@ -235,7 +279,9 @@
                         portfolio: {},
                         transactions: [{ type: 'receive', from: 'Maze Bank', amount: DEFAULT_BALANCE, date: new Date().toISOString() }]
                     };
-                    setAllUsers([...allUsers, newUser]);
+                    const updated = [...allUsers, newUser];
+                    setAllUsers(updated);
+                    localStorage.setItem(LS_USERS, JSON.stringify(updated));
                     setCurrentUser(newUser);
                     localStorage.setItem(LS_CURRENT_USER, JSON.stringify({ username: cleanName }));
                     notify("Willkommen bei der Maze Bank!", "success");
@@ -260,11 +306,15 @@
                 const amt = parseFloat(adminPayoutAmount);
                 if (isNaN(amt) || amt <= 0) return notify("Ungültiger Betrag.", "error");
                 
-                setAllUsers(prev => prev.map(u => ({
-                    ...u,
-                    balance: u.balance + amt,
-                    transactions: [...u.transactions, { type: 'receive', from: 'Zentralbank (Bonus)', amount: amt, date: new Date().toISOString() }]
-                })));
+                setAllUsers(prev => {
+                    const updated = prev.map(u => ({
+                        ...u,
+                        balance: u.balance + amt,
+                        transactions: [...u.transactions, { type: 'receive', from: 'Zentralbank (Bonus)', amount: amt, date: new Date().toISOString() }]
+                    }));
+                    localStorage.setItem(LS_USERS, JSON.stringify(updated));
+                    return updated;
+                });
                 setAdminPayoutAmount('');
                 notify(`Bonus von ${formatMoney(amt)} an alle Bürger ausgezahlt.`, "success");
             };
@@ -278,27 +328,37 @@
                 const totalToPay = bonusAmt + salaryAmt;
                 if (totalToPay <= 0) return notify("Kein Betrag zum Auszahlen.", "error");
                 
-                setAllUsers(prev => prev.map(u => u.username === username ? {
-                    ...u,
-                    balance: u.balance + totalToPay,
-                    transactions: [
-                        ...u.transactions, 
-                        { type: 'receive', from: 'Zentralbank (Manuelle Zahlung)', amount: totalToPay, date: new Date().toISOString() }
-                    ]
-                } : u));
+                setAllUsers(prev => {
+                    const updated = prev.map(u => u.username === username ? {
+                        ...u,
+                        balance: u.balance + totalToPay,
+                        transactions: [
+                            ...u.transactions, 
+                            { type: 'receive', from: 'Zentralbank (Manuelle Zahlung)', amount: totalToPay, date: new Date().toISOString() }
+                        ]
+                    } : u);
+                    localStorage.setItem(LS_USERS, JSON.stringify(updated));
+                    return updated;
+                });
                 notify(`${formatMoney(totalToPay)} an ${username} überwiesen.`, "success");
             };
 
             const handleCreateJob = () => {
                 if (!newJobName || !newJobSalary) return;
-                setJobs([...jobs, { id: 'job_' + Date.now(), name: newJobName, salary: parseFloat(newJobSalary) }]);
+                const newJob = { id: 'job_' + Date.now(), name: newJobName, salary: parseFloat(newJobSalary) };
+                const updated = [...jobs, newJob];
+                setJobs(updated);
+                localStorage.setItem(LS_JOBS, JSON.stringify(updated));
                 setNewJobName(''); setNewJobSalary('');
                 notify("Beruf erstellt.");
             };
 
             const handleCreateInvestment = () => {
                 if (!newInvName || !newInvPrice) return;
-                setInvestments([...investments, { id: 'inv_' + Date.now(), name: newInvName, price: parseFloat(newInvPrice), trend: 0 }]);
+                const newInv = { id: 'inv_' + Date.now(), name: newInvName, price: parseFloat(newInvPrice), trend: 0 };
+                const updated = [...investments, newInv];
+                setInvestments(updated);
+                localStorage.setItem(LS_INVESTMENTS, JSON.stringify(updated));
                 setNewInvName(''); setNewInvPrice('');
                 notify("Asset hinzugefügt.");
             };
@@ -306,7 +366,7 @@
             const handleDeleteInvestment = (id) => {
                 const inv = investments.find(i => i.id === id);
                 if (!inv) return;
-                setAllUsers(prev => prev.map(u => {
+                const updatedUsers = allUsers.map(u => {
                     const shareData = u.portfolio?.[id];
                     if (shareData && shareData.shares > 0) {
                         const refund = shareData.shares * inv.price;
@@ -320,8 +380,13 @@
                         };
                     }
                     return u;
-                }));
-                setInvestments(investments.filter(i => i.id !== id));
+                });
+                setAllUsers(updatedUsers);
+                localStorage.setItem(LS_USERS, JSON.stringify(updatedUsers));
+
+                const updatedInv = investments.filter(i => i.id !== id);
+                setInvestments(updatedInv);
+                localStorage.setItem(LS_INVESTMENTS, JSON.stringify(updatedInv));
                 notify("Asset entfernt.");
             };
 
@@ -334,20 +399,39 @@
 
                 const sharesToAdd = val / currentPrice;
 
-                setAllUsers(prev => prev.map(u => {
-                    if (u.username === userData.username) {
-                        const oldData = u.portfolio[id] || { shares: 0, avgPrice: 0 };
-                        const totalShares = oldData.shares + sharesToAdd;
-                        const totalCost = (oldData.shares * oldData.avgPrice) + val;
-                        const newAvg = totalCost / totalShares;
-                        return {
-                            ...u, balance: u.balance - val,
-                            portfolio: { ...u.portfolio, [id]: { shares: totalShares, avgPrice: newAvg } },
-                            transactions: [...u.transactions, { type: 'send', to: `Kauf: ${inv.name}`, amount: val, date: new Date().toISOString() }]
-                        };
-                    } return u;
-                }));
+                setAllUsers(prev => {
+                    const updated = prev.map(u => {
+                        if (u.username === userData.username) {
+                            const oldData = u.portfolio[id] || { shares: 0, avgPrice: 0 };
+                            const totalShares = oldData.shares + sharesToAdd;
+                            const totalCost = (oldData.shares * oldData.avgPrice) + val;
+                            const newAvg = totalCost / totalShares;
+                            return {
+                                ...u, balance: u.balance - val,
+                                portfolio: { ...u.portfolio, [id]: { shares: totalShares, avgPrice: newAvg } },
+                                transactions: [...u.transactions, { type: 'send', to: `Kauf: ${inv.name}`, amount: val, date: new Date().toISOString() }]
+                            };
+                        } return u;
+                    });
+                    localStorage.setItem(LS_USERS, JSON.stringify(updated));
+                    return updated;
+                });
                 notify(`${inv.name} erfolgreich gekauft.`, "success");
+            };
+
+            // Transfer handler extracted to ensure immediate persistence
+            const handleTransfer = (target, amt) => {
+                const val = parseFloat(amt);
+                if (!target || isNaN(val) || val <= 0) return notify("Fehlerhafte Transaktion.", "error");
+                if (!userData || userData.balance < val) return notify("Guthaben unzureichend.", "error");
+                const updated = allUsers.map(u => {
+                    if (u.username === userData.username) return { ...u, balance: u.balance - val, transactions: [...u.transactions, { type: 'send', to: target, amount: val, date: new Date().toISOString() }] };
+                    if (u.username === target) return { ...u, balance: u.balance + val, transactions: [...u.transactions, { type: 'receive', from: userData.username, amount: val, date: new Date().toISOString() }] };
+                    return u;
+                });
+                setAllUsers(updated);
+                localStorage.setItem(LS_USERS, JSON.stringify(updated));
+                notify(`${formatMoney(val)} erfolgreich an ${target} gesendet.`, "success");
             };
 
             if (loading) return <div className="min-h-screen bg-slate-900 flex items-center justify-center text-white font-black italic uppercase">Systemzugriff wird autorisiert...</div>;
@@ -415,16 +499,7 @@
                                                 <h3 className="text-lg font-black uppercase mb-6 flex items-center gap-2"><Icon name="send" className="text-red-600" /> Überweisung</h3>
                                                 <TransferForm 
                                                     users={allUsers.filter(u => u.username !== userData?.username)} 
-                                                    onTransfer={(target, amt) => {
-                                                        const val = parseFloat(amt);
-                                                        if (!target || isNaN(val) || val <= 0 || userData.balance < val) return notify("Fehlerhafte Transaktion.", "error");
-                                                        setAllUsers(prev => prev.map(u => {
-                                                            if (u.username === userData.username) return { ...u, balance: u.balance - val, transactions: [...u.transactions, { type: 'send', to: target, amount: val, date: new Date().toISOString() }] };
-                                                            if (u.username === target) return { ...u, balance: u.balance + val, transactions: [...u.transactions, { type: 'receive', from: userData.username, amount: val, date: new Date().toISOString() }] };
-                                                            return u;
-                                                        }));
-                                                        notify(`${formatMoney(val)} erfolgreich an ${target} gesendet.`, "success");
-                                                    }} 
+                                                    onTransfer={(target, amt) => { handleTransfer(target, amt); }} 
                                                 />
                                             </div>
                                             <div className="bg-white rounded-[2rem] p-6 shadow-sm border border-slate-200">
@@ -467,12 +542,14 @@
                                                             const shareData = userData.portfolio?.[inv.id];
                                                             if (!shareData || shareData.shares <= 0) return;
                                                             const payout = shareData.shares * inv.price;
-                                                            setAllUsers(prev => prev.map(u => {
+                                                            const updatedUsers = allUsers.map(u => {
                                                                 if (u.username === userData.username) {
                                                                     const newPort = { ...u.portfolio }; delete newPort[inv.id];
                                                                     return { ...u, balance: u.balance + payout, portfolio: newPort, transactions: [...u.transactions, { type: 'receive', from: `Verkauf: ${inv.name}`, amount: payout, date: new Date().toISOString() }] };
                                                                 } return u;
-                                                            }));
+                                                            });
+                                                            setAllUsers(updatedUsers);
+                                                            localStorage.setItem(LS_USERS, JSON.stringify(updatedUsers));
                                                             notify(`${inv.name} Anteile verkauft für ${formatMoney(payout)}`, "success");
                                                         }} 
                                                     />
@@ -523,7 +600,7 @@
                                                             {jobs.map(j => (
                                                                 <div key={j.id} className="flex justify-between items-center bg-slate-900/80 p-4 rounded-2xl border border-slate-700/30">
                                                                     <span className="text-xs font-bold uppercase">{j.name} <span className="text-emerald-500 ml-2">{formatMoney(j.salary)}</span></span>
-                                                                    <button onClick={() => {setJobs(jobs.filter(x => x.id !== j.id)); notify("Job gelöscht.");}} className="text-slate-500 hover:text-red-500"><Icon name="x" size={14} /></button>
+                                                                    <button onClick={() => {const updated = jobs.filter(x => x.id !== j.id); setJobs(updated); localStorage.setItem(LS_JOBS, JSON.stringify(updated)); notify("Job gelöscht.");}} className="text-slate-500 hover:text-red-500"><Icon name="x" size={14} /></button>
                                                                 </div>
                                                             ))}
                                                         </div>
@@ -579,7 +656,9 @@
                                                                             value={u.jobId || ''}
                                                                             onChange={(e) => {
                                                                                 const jId = e.target.value || null;
-                                                                                setAllUsers(prev => prev.map(usr => usr.username === u.username ? { ...usr, jobId: jId } : usr));
+                                                                                const updated = allUsers.map(usr => usr.username === u.username ? { ...usr, jobId: jId } : usr);
+                                                                                setAllUsers(updated);
+                                                                                localStorage.setItem(LS_USERS, JSON.stringify(updated));
                                                                                 notify(`Beruf von ${u.username} aktualisiert.`);
                                                                             }}
                                                                         >
@@ -621,7 +700,7 @@
         // --- UI Komponenten ---
         function NavBtn({ icon, label, active, onClick }) {
             return (
-                <button onClick={onClick} className={`flex items-center gap-2 px-4 py-2 rounded-xl font-bold text-[10px] uppercase transition-all whitespace-nowrap ${active ? 'bg-white text-red-700 shadow-lg scale-105' : 'text-white/70 hover:text-white hover:bg-red-600/50'}`}>
+                <button onClick={onClick} className={`flex items-center gap-2 px-4 py-2 rounded-xl font-black text-[10px] uppercase transition-all whitespace-nowrap ${active ? 'bg-white text-red-700 shadow-lg scale-105' : 'text-white/70 hover:text-white hover:bg-red-600/50'}`}>
                     <Icon name={icon} size={14} /> <span>{label}</span>
                 </button>
             );
@@ -698,7 +777,7 @@
                             <Icon name={isSalary ? 'briefcase' : (isGain ? 'arrow-down-left' : 'arrow-up-right')} size={16} />
                         </div>
                         <div>
-                            <div className="text-xs font-bold text-slate-800 leading-none mb-1">
+                            <div className="text-xs font-black text-slate-800 leading-none mb-1">
                                 {isSalary ? 'Automatisches Gehalt' : (t.type === 'send' ? `Überweisung an ${t.to}` : `Eingang: ${t.from}`)}
                             </div>
                             <div className="text-[9px] text-slate-400 font-bold">{new Date(t.date).toLocaleString('de-DE')}</div>
